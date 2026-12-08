@@ -1113,8 +1113,8 @@ const ENGINE = (() => {
     const others = (ctx.entry?.sides || []).filter(x => x !== sd).map(x => x.teamName);
     const from = others.length ? others.join(' and ') : 'their trade partner';
     const OUTR = /^(IR|PUP|OUT|DOUBTFUL|SUS|NFI)/i;
-    // Lineup now (injuries count as zero) and when everyone is healthy
-    const asPlayer = a => model.players.get(a.id) || { id: a.id, pos: a.pos, kind: 'player', age: a.age, projPpg: model.proj?.get(a.id)?.projPpg ?? 0 };
+    // --- Lineup effect (best possible lineup with and without the trade) ---
+    const asPlayer = a => model.players.get(a.id) || { id: a.id, pos: a.pos, kind: 'player', age: a.age, value: a.value, projPpg: model.proj?.get(a.id)?.projPpg ?? 0 };
     const gotP = sd.got.filter(a => a.kind === 'player').map(asPlayer), gaveP = sd.gave.filter(a => a.kind === 'player').map(asPlayer);
     const moved = new Set([...gotP, ...gaveP].map(p => p.id));
     const base = team.players.filter(p => !moved.has(p.id));
@@ -1122,22 +1122,41 @@ const ENGINE = (() => {
     const healthy = best(base.concat(gotP)) - best(base.concat(gaveP));
     const nowGain = best(base.concat(gotP), true) - best(base.concat(gaveP), true);
     const weeksLeft = ctx.weeksLeft ?? 6;
-    const seasonPts = healthy * weeksLeft + Math.max(0, nowGain - healthy) * 1.5; // temporary cover counts for ~a week or two
-    // Long-term value (age curves; picks at their projected value)
-    // Long-term value through this team's own lens (a rebuilding team gives veterans almost nothing)
-    const futOf = a => {
-      if (a.kind === 'pick') return stratFuture({ kind: 'pick', future: a.value, value: a.value }, team.strategy);
-      const am = ageMult(a.pos, a.age ?? asPlayer(a).age);
-      return stratFuture({ kind: 'player', pos: a.pos, future: a.value * am, ageMult: am, value: a.value }, team.strategy);
-    };
-    const fut = pm(sd.got.map(futOf)) - pm(sd.gave.map(futOf));
-    // Descriptions
-    // Rank among the team's players at that position by trade value (taxi squad included)
-    const depthRank = (p, roster) => roster.filter(x => x.pos === p.pos).sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).findIndex(x => x.id === p.id) + 1;
+    const seasonPts = healthy * weeksLeft + Math.max(0, nowGain - healthy) * 1.5;
+    // --- Long-term effect: same KTC maths as the grade, but on age-adjusted values ---
+    const futV = a => a.kind === 'pick' ? a.value : a.value * ageMult(a.pos, a.age ?? asPlayer(a).age);
+    const kf = ktcCompare(sd.gave.map(a => ({ value: futV(a) })), sd.got.map(a => ({ value: futV(a) })));
+    const futPct = (kf.b - kf.a) / Math.max(kf.a, kf.b, 1);
+    // --- Situation ---
+    const p = odds ? odds.pct.get(team.rosterId) ?? 0 : null, pc = p != null ? Math.round(p * 100) : null;
+    const mode = p != null ? (p >= 0.6 ? 'contend' : p < 0.25 ? 'rebuild' : 'bubble') : (team.strategy === 'winnow' ? 'contend' : team.strategy === 'rebuild' ? 'rebuild' : 'bubble');
+    const situ = odds ? ` (${odds.wins.get(team.rosterId)}–${odds.losses.get(team.rosterId)}, ${pc}% playoff chance at the time)` : '';
+    // --- Fit: did the move suit their situation? (+1 good, 0 neutral, −1 wrong direction) ---
+    let fit = 0, fitTxt = '';
+    const ptsTxt = v => `${v >= 0 ? '+' : ''}${v.toFixed(1)} points a week`;
+    if (mode === 'contend') {
+      if (seasonPts >= 15 || healthy >= 1.5) { fit = 1; fitTxt = `As a contender${situ}, the ${ptsTxt(healthy)} to their best lineup is what they need.`; }
+      else if (healthy <= -1.5) { fit = -1; fitTxt = `It costs a contender${situ} ${ptsTxt(healthy).replace('+', '')} from their best lineup.`; }
+      else if (futPct >= 0.1) { fit = 1; fitTxt = `Their lineup${situ} is unaffected, and they come out younger or with better picks.`; }
+      else fitTxt = `Their lineup${situ} barely changes.`;
+    } else if (mode === 'rebuild') {
+      if (futPct >= 0.05) { fit = 1; fitTxt = `For a team out of the race${situ}, getting younger or adding picks is the right direction.`; }
+      else if (futPct <= -0.05) { fit = -1; fitTxt = `For a team out of the race${situ}, they got older${healthy >= 1.5 ? ` to add ${ptsTxt(healthy)} they're unlikely to need` : ''}. The wrong direction for a rebuild.`; }
+      else fitTxt = `It doesn't change their rebuild much${situ}.`;
+    } else {
+      if (healthy >= 1.5 && futPct >= -0.1) { fit = 1; fitTxt = `On the bubble${situ}, they added ${ptsTxt(healthy)} without hurting their future.`; }
+      else if (healthy <= -1.5 && futPct < 0.05) { fit = -1; fitTxt = `On the bubble${situ}, they lost ${ptsTxt(healthy).replace('+', '')} and gained little long-term.`; }
+      else fitTxt = `A small move for a team on the bubble${situ}.`;
+    }
+    // --- Value: exactly the grade (KTC on the day) ---
+    const v = sd.pct ?? 0;
+    const valTxt = v >= 0.05 ? `On KTC they came out ${Math.round(v * 100)}% ahead.` : v <= -0.05 ? `On KTC they paid about ${Math.round(-v * 100)}% over the odds.` : 'On KTC it was about even.';
+    // --- Descriptions ---
+    const depthRank = (pl, roster) => roster.filter(x => x.pos === pl.pos).sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).findIndex(x => x.id === pl.id) + 1;
     const descPlayer = (a, roster) => {
-      const p = asPlayer(a), age = Math.floor(a.age ?? p.age ?? 0), rk = depthRank(p, roster);
-      const role = rk >= 3 && p.pos === 'QB' || rk >= 4 && p.pos !== 'QB' ? `, their ${ORDN(rk)}-most valuable ${p.pos}` : '';
-      return `${age ? age + '-year-old ' : ''}${p.pos} ${p.name || a.name}${role}`;
+      const pl = asPlayer(a), age = Math.floor(a.age ?? pl.age ?? 0), rk = depthRank(pl, roster);
+      const role = rk >= 3 && pl.pos === 'QB' || rk >= 4 && pl.pos !== 'QB' ? `, their ${ORDN(rk)}-most valuable ${pl.pos}` : '';
+      return `${age ? age + '-year-old ' : ''}${pl.pos} ${pl.name || a.name}${role}`;
     };
     const descPick = a => {
       const o = a.origRoster != null ? model.teamById.get(a.origRoster) : null;
@@ -1146,58 +1165,28 @@ const ENGINE = (() => {
       const bits = [];
       if (proj) bits.push(`projected ${proj[1]}.${proj[2]}`);
       if (o && !others.includes(o.name)) bits.push(o === team ? 'their own' : `${o.name}'s own`);
-      if (o && o.projSlot && o.projSlot <= 3) bits.push(`${o === team ? "they're" : 'one of'} the league's bottom three`.replace("they're the", "and they're in the").replace('one of the', 'from one of the'));
       return `${high ? 'a high ' : 'a '}${a.season} ${ORDN(a.round)}-round pick${bits.length ? ` (${bits.join(', ')})` : ''}`;
     };
     const desc = (list, roster) => list.length ? list.slice().sort((a, b) => b.value - a.value).map(a => a.kind === 'pick' ? descPick(a) : descPlayer(a, roster)).join(' and ') : 'nothing';
     const gotTxt = desc(sd.got, base.concat(gotP)), gaveTxt = desc(sd.gave, base.concat(gaveP));
-    const price = sd.pct != null && sd.pct <= -0.1 ? ` On KTC they paid about ${Math.round(-sd.pct * 100)}% over the odds.` : sd.pct >= 0.1 ? ` On KTC they came out ${Math.round(sd.pct * 100)}% ahead.` : '';
-    const p = odds ? odds.pct.get(team.rosterId) ?? 0 : null, pc = p != null ? Math.round(p * 100) : null;
-    const situ = odds ? ` (${odds.wins.get(team.rosterId)}–${odds.losses.get(team.rosterId)}, ${pc}% playoff chance at the time)` : '';
-    const ptsTxt = `${healthy >= 0 ? '+' : ''}${healthy.toFixed(1)} points a week`;
     const seed = name + gotTxt;
-    // 1) Free long-term value without hurting the lineup
-    if (fut >= 800 && healthy >= -1.5)
-      return { label: 'Touchdown', tone: 'good', text: pickOne([
-        `Christmas has come early for ${name}: they've landed ${gotTxt} from ${from}, for the price of ${gaveTxt}.`,
-        `Daylight robbery by ${name}${situ}: ${gotTxt}, and all it cost was ${gaveTxt}.`,
-        `${name} turned ${gaveTxt} into ${gotTxt}. Their lineup barely notices, but their future does.`], seed) + price };
-    // 1b) Smaller long-term gain at no lineup cost
-    if (fut >= 300 && healthy >= -1.5)
-      return { label: 'Field goal', tone: 'good', text: pickOne([
-        `Nice bit of business from ${name}${situ}: ${gaveTxt} for ${gotTxt}. Long-term value up, lineup untouched.`,
-        `${name} quietly traded up: ${gotTxt} for ${gaveTxt}, and their lineup doesn't miss a beat.`], seed) + price };
-    // 2) Spent real future value on a short-term or bench piece
-    if (fut <= -800 && seasonPts < 35)
-      return { label: 'Pick six', tone: 'bad', text: pickOne([
-        `${name} handed over ${gaveTxt} for ${gotTxt}. ${nowGain > healthy + 2 ? 'That might help for a week while a starter is out, but' : 'He barely moves their lineup, and'} that's a steep price for a short stay.`,
-        `Bold from ${name}${situ}: ${gaveTxt} out the door for ${gotTxt}, who adds roughly ${Math.max(0, nowGain).toFixed(1)} points a week at best, and only briefly.`,
-        `${name} paid ${gaveTxt} for ${gotTxt}. Somewhere, ${from} ${others.length > 1 ? 'are' : 'is'} smiling.`], seed) + price };
-    // 2b) Smaller long-term loss for little on-field gain
-    if (fut <= -300 && seasonPts < 35)
-      return { label: 'Fumble', tone: 'bad', text: pickOne([
-        `${name}${situ} gave up ${gaveTxt} for ${gotTxt}, who adds about ${Math.max(0, healthy).toFixed(1)} points a week. Not much return for the price.`,
-        `${name} coughed up ${gaveTxt} for ${gotTxt}. Hard to see the upside${p != null && p < 0.25 ? ' with the playoffs this far away' : ''}.`], seed) + price };
-    if (!odds) {
-      if (fut >= 300) return { label: 'Field position', tone: 'accent', text: `${name} traded ${gaveTxt} for ${gotTxt}: a quiet bet on the future.${price}` };
-      if (healthy >= 1.5) return { label: 'No-huddle', tone: 'accent', text: `${name} bought ${gotTxt} to win now (${ptsTxt}), paying with ${gaveTxt}.${price}` };
-      return { label: 'Fair catch', tone: 'muted', text: `${name} shuffled the deckchairs: ${gaveTxt} for ${gotTxt}.${price}` };
-    }
-    if (p >= 0.6) {
-      if (healthy >= 1.5) return { label: 'Field goal', tone: 'good', text: `${name} are going for it${situ}, and ${gotTxt} adds ${ptsTxt}. Sensible, for a contender.${price}` };
-      if (healthy <= -1.5 && fut > 800) return { label: 'Hail Mary', tone: 'warn', text: `${name} weakened their lineup (${ptsTxt}) while contending${situ}, betting on the future with ${gotTxt}.${price}` };
-      if (healthy <= -1.5) return { label: 'Fumble', tone: 'bad', text: `${name} gave away points (${ptsTxt}) mid-title-push${situ}, and didn't get much future back for it.${price}` };
-      return { label: 'Fair catch', tone: 'muted', text: `${name}${situ} swapped ${gaveTxt} for ${gotTxt}: not much change either way.${price}` };
-    }
-    if (p < 0.25) {
-      if (fut >= 300) return { label: 'Field goal', tone: 'good', text: `With the playoffs a long shot${situ}, ${name} cashed in ${gaveTxt} for ${gotTxt}. Good rebuilding.${price}` };
-      if (healthy >= 1.5 && fut < -300) return { label: 'Fumble', tone: 'bad', text: `${name}${situ} bought points (${ptsTxt}) with a ${pc}% playoff chance. Brave, if nothing else.${price}` };
-      return { label: 'Fair catch', tone: 'muted', text: `${name}${situ} made a small move: ${gaveTxt} for ${gotTxt}.${price}` };
-    }
-    if (healthy >= 1.5 && fut >= -500) return { label: 'Field goal', tone: 'good', text: `On the bubble${situ}, ${name} added ${ptsTxt} without mortgaging the future.${price}` };
-    if (healthy >= 1.5) return { label: 'Going for it on 4th', tone: 'warn', text: `${name} rolled the dice${situ}: ${ptsTxt} now, paid for with future value.${price}` };
-    if (fut >= 300 && healthy <= -1.5) return { label: 'Punt', tone: 'warn', text: `${name} sold points (${ptsTxt}) for the future while still in the race${situ}.${price}` };
-    return { label: 'Fair catch', tone: 'muted', text: `${name}${situ} made a small swap: ${gaveTxt} for ${gotTxt}.${price}` };
+    const out = (label, tone, lines) => ({ label, tone, text: `${pickOne(lines, seed)} ${fitTxt} ${valTxt}`.replace(/\s+/g, ' ').trim() });
+    // --- Verdict: value first, fit second (an A can never be a fumble; a pick six needs bad value AND bad fit) ---
+    if (v >= 0.15 && fit >= 0) return out('Touchdown', 'good', [
+      `Christmas has come early for ${name}: ${gotTxt} from ${from}, for ${gaveTxt}.`,
+      `Daylight robbery by ${name}: ${gotTxt}, and all it cost was ${gaveTxt}.`,
+      `${name} turned ${gaveTxt} into ${gotTxt}. Lovely work.`]);
+    if (v >= 0.15) return out('Field goal', 'good', [`${name} won this one on value, ${gotTxt} for ${gaveTxt}, even if it's an odd fit for them.`]);
+    if (v > -0.05 && fit > 0) return out('Field goal', 'good', [`Nice bit of business from ${name}: ${gaveTxt} for ${gotTxt}.`, `${name} quietly moved ${gaveTxt} for ${gotTxt}. Sensible.`]);
+    if (v > -0.05 && fit === 0) return out('Fair catch', 'muted', [`${name} swapped ${gaveTxt} for ${gotTxt}: fair value, not much change.`, `${name} shuffled the deckchairs: ${gaveTxt} for ${gotTxt}.`]);
+    if (v > -0.05) return out('Fumble', 'bad', [`A fair price, but ${name} moved the wrong way: ${gaveTxt} for ${gotTxt}.`]);
+    if (fit > 0) return out(mode === 'contend' ? 'Going for it on 4th' : 'Hail Mary', 'warn', [
+      `${name} paid up for ${gotTxt}, giving ${gaveTxt}. Overpaid, but for the right reasons.`,
+      `${name} went for it: ${gaveTxt} for ${gotTxt}. A premium price, but it fits what they're trying to do.`]);
+    if (v <= -0.25 || fit < 0) return out('Pick six', 'bad', [
+      `${name} handed over ${gaveTxt} for ${gotTxt}. Somewhere, ${from} ${others.length > 1 ? 'are' : 'is'} smiling.`,
+      `Ouch for ${name}: ${gaveTxt} out the door for ${gotTxt}.`]);
+    return out('Fumble', 'bad', [`${name} gave up ${gaveTxt} for ${gotTxt}. Not much return for the price.`, `${name} coughed up ${gaveTxt} for ${gotTxt}.`]);
   }
 
   // ---- Draft order: max PF (best possible lineup each week) excluding taxi players, regular season only ----
@@ -1654,7 +1643,7 @@ if (typeof module !== 'undefined') module.exports = ENGINE;
 
 <script>
 // ---------- App (data loading + UI) ----------
-const SITE_VERSION = '21 Nov 2026, 11:58 (depth by value)';
+const SITE_VERSION = '8 Dec 2026 (verdicts match grades)';
 const LEAGUE_ID = '1312072052827521024';
 const MY_USERNAME = 'childsy14';
 const SLEEPER = 'https://api.sleeper.app/v1';
@@ -2481,7 +2470,7 @@ function renderLeague() {
   <p class="small">${log.length ? `From ${log.length} completed trade${log.length === 1 ? '' : 's'} (${seasons.join(', ')}). These tendencies feed into the trade scores, and managers who trade more often rank a little higher. Values are today's, so they show what kind of assets moved, not what they were worth at the time.` : 'No completed trades found in this league yet. Profiles will fill in as trades happen.'}</p>
   ${log.length ? `<div class="card">${MODEL.teams.slice().sort((a, b) => b.profile.trades - a.profile.trades).map(t => `<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>${esc(t.name)}</b>${t === MODEL.me ? ' <span class="tag buy">you</span>' : ''} <span class="small">· ${t.profile.trades} trade${t.profile.trades === 1 ? '' : 's'}${record.get(t) ? ` · record ${record.get(t).w}–${record.get(t).l}${record.get(t).d ? '–' + record.get(t).d : ''} · net ${record.get(t).net >= 0 ? '+' : ''}${fmt(record.get(t).net)}` : ''}</span><div>${t.profile.tags.map(g => `<span class="pill" style="margin:3px 4px 0 0">${esc(g)}</span>`).join('')}</div></div>`).join('')}</div>
   <h3 style="margin:18px 0 4px;font-size:16px">Recent trades</h3>
-  <p class="small"><b>Verdicts:</b> Touchdown (great business), Field goal (sensible), Fair catch (no real change), Field position or No-huddle (earlier seasons: building, or going for it now), Punt (sold early while still in the race), Going for it on 4th (a gamble), Hail Mary (bold), Fumble (poor), Pick six (awful).</p>
+  <p class="small"><b>Verdicts</b> combine the grade (KTC value on the day) with whether the move fitted the team's situation (contenders adding lineup points, rebuilders getting younger or adding picks): Touchdown (won on value, good fit), Field goal (won on value, or fair value and a good fit), Fair catch (fair value, no real change), Going for it on 4th / Hail Mary (overpaid, but for the right reasons), Fumble (fair value but the wrong direction, or a modest overpay), Pick six (overpaid and the wrong direction, or a big overpay).</p>
   <p class="small">Each side also gets a verdict on whether the move suited their situation at the time: their record and simulated playoff chance (your league's rules), against the projected points a week the trade added or cost them now and the long-term value it added or cost them. Trades from earlier seasons are judged on what moved only. Grades are based on values from the day of the trade, for trades since the site started saving daily values (${esc((RAW.history?.dates || [])[0] || 'today')}). Older trades are graded on today's values, with hindsight. Each grade compares what a side got against what it gave, using KTC's value adjustment so a 2-for-1 is judged the way KTC would. A+ means a clear win, B is about even, F is a fleecing. Record is wins–losses(–evens).</p>
   ${log.slice(0, 12).map(e => `<div class="card"><div class="trade-top"><span class="small">${e.when ? new Date(e.when).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : e.season}</span><span class="small" style="text-align:right"><b>${esc(e.verdict)}</b>${e.hindsight ? `<br>${esc(e.hindsight)}` : ''}</span></div>
     <div class="sides">${e.sides.map(sd => `<div class="side"><h4 style="display:flex;justify-content:space-between"><span>${esc(sd.teamName)} got</span><span style="font-size:18px;color:${gradeCol(sd.grade)};letter-spacing:0">${sd.grade}${e.atTime && sd.gradeNow !== sd.grade ? `<span class="small" style="font-size:11px;color:var(--muted)"> now ${sd.gradeNow}</span>` : ''}</span></h4>${sd.got.length ? sd.got.map(a => `<div class="asset"><div><div class="nm">${esc(a.name)}</div><div class="meta">${a.kind === 'pick' ? 'Draft pick' : esc(a.pos) + (a.age ? ' · ' + Math.floor(a.age) + ' then' : '')}</div></div><div class="val">${e.atTime && a.then != null ? `${fmt(a.then)}<div class="small">now ${fmt(a.value)}</div>` : fmt(a.value)}</div></div>`).join('') : '<div class="small">Nothing</div>'}${sd.judge ? `<div class="small" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)"><b style="color:${{ good: 'var(--good)', bad: 'var(--bad)', warn: 'var(--warn)', accent: 'var(--accent)', muted: 'var(--muted)' }[sd.judge.tone]}">${esc(sd.judge.label)}:</b> ${esc(sd.judge.text)}</div>` : ''}</div>`).join('')}</div></div>`).join('')}` : ''}`;
