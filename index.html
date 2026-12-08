@@ -1141,7 +1141,7 @@ const ENGINE = (() => {
       else fitTxt = `Their lineup${situ} barely changes.`;
     } else if (mode === 'rebuild') {
       if (futPct >= 0.05) { fit = 1; fitTxt = `For a team out of the race${situ}, getting younger or adding picks is the right direction.`; }
-      else if (futPct <= -0.05) { fit = -1; fitTxt = `For a team out of the race${situ}, they got older${healthy >= 1.5 ? ` to add ${ptsTxt(healthy)} they're unlikely to need` : ''}. The wrong direction for a rebuild.`; }
+      else if (futPct <= -0.05) { fit = -1; fitTxt = `For a team out of the race${situ}, they gave up more long-term value than they got back once age is factored in${healthy >= 1.5 ? `, to add ${ptsTxt(healthy)} they're unlikely to need` : ''}. The wrong direction for a rebuild.`; }
       else fitTxt = `It doesn't change their rebuild much${situ}.`;
     } else {
       if (healthy >= 1.5 && futPct >= -0.1) { fit = 1; fitTxt = `On the bubble${situ}, they added ${ptsTxt(healthy)} without hurting their future.`; }
