@@ -20,20 +20,23 @@ console.log('ktc-players type:', Array.isArray(parsed) ? 'array ' + parsed.lengt
 // Accept the list directly, or the first array found inside an object
 const findArr = o => Array.isArray(o) ? o : o && typeof o === 'object' ? Object.values(o).map(findArr).find(x => x && x.length) : null;
 let arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
-// KTC sometimes moves the player list: find the array that holds the first player object, wherever it is
-if (!arr.length) {
-  const first = html.search(/\{"playerName"/);
-  const start = first >= 0 ? html.lastIndexOf('[', first) : -1;
-  if (start >= 0) {
-    let depth = 0, inStr = false, esc = false, end = -1;
-    for (let i = start; i < html.length; i++) {
-      const c = html[i];
-      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
-      if (c === '"') inStr = true; else if (c === '[' || c === '{') depth++; else if (c === ']' || c === '}') { depth--; if (depth === 0) { end = i; break; } }
-    }
-    if (end > start) { try { arr = JSON.parse(html.slice(start, end + 1)); } catch (e) { console.log('fallback parse failed:', e.message); } }
+// KTC sometimes moves the player list: parse every array of player objects on the page and keep the largest
+const arrayAt = start => {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < html.length; i++) {
+    const c = html[i];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true; else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') { depth--; if (depth === 0) { try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; } } }
   }
+  return null;
+};
+if (arr.length < 100) {
+  const re = /\[\s*\{"playerName"/g; let mm, bestArr = arr;
+  while ((mm = re.exec(html))) { const a2 = arrayAt(mm.index); if (a2 && a2.length > bestArr.length) bestArr = a2; }
+  arr = bestArr;
 }
+console.log('player lists on page:', (html.match(/\[\s*\{"playerName"/g) || []).length);
 console.log('players found:', arr.length, arr[0] ? 'keys: ' + Object.keys(arr[0]).join(',') : '');
 if (!arr.length) { const i = html.indexOf('superflexValues'); console.log('superflexValues at', i, JSON.stringify(html.slice(Math.max(0, i - 400), i + 200))); throw new Error('no players in KTC data'); }
 const sv0 = arr[0].superflexValues || {};
@@ -61,7 +64,7 @@ for (const p of arr) {
   }
   const id = byKey.get(norm(p.playerName) + '|' + p.position) || byName.get(norm(p.playerName));
   if (!id) { unmatched.push(p.playerName); continue; }
-  values[id] = { v, tep, oneQB: one.value ?? null, name: p.playerName };
+  values[id] = { v, tep, oneQB: one.value ?? null, name: p.playerName, dy: p.draftYear ?? null, dr: p.pickRound ?? null, dp: p.pickNum ?? null };
 }
 const out = { date: new Date().toISOString().slice(0, 10), count: Object.keys(values).length, values, picks, unmatched };
 await writeFile('data/ktc.json', JSON.stringify(out));
