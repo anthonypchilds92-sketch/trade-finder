@@ -6,7 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 const UA = 'Mozilla/5.0 (personal dynasty trade-finder; one request per day)';
 const res = await fetch('https://keeptradecut.com/dynasty-rankings?page=0&filters=QB|WR|RB|TE|RDP&format=2', { headers: { 'User-Agent': UA, 'Accept': 'text/html' } });
 const html = await res.text();
-const m = html.match(/<script[^>]*id=["']ktc-players["'][^>]*>([\s\S]*?)<\/script>/) || html.match(/(?:var|let|const)\s+playersArray\s*=\s*(\[[\s\S]*?\]);\s*\n/);
+const m = html.match(/<script[^>]*id=["']ktc-players["'][^>]*>([\s\S]*?)<\/script>/) || html.match(/(?:var|let|const)\s+playersArray\s*=\s*(\[[\s\S]*?\]);\s*\n/) || [null, '[]'];
 if (!m) {
   console.log('status', res.status, 'length', html.length);
   console.log('title', (html.match(/<title>([^<]*)/) || [])[1]);
@@ -19,7 +19,21 @@ let parsed = JSON.parse(m[1]);
 console.log('ktc-players type:', Array.isArray(parsed) ? 'array ' + parsed.length : typeof parsed, Array.isArray(parsed) ? JSON.stringify(parsed[0] || null).slice(0, 600) : JSON.stringify(Object.keys(parsed || {})).slice(0, 300));
 // Accept the list directly, or the first array found inside an object
 const findArr = o => Array.isArray(o) ? o : o && typeof o === 'object' ? Object.values(o).map(findArr).find(x => x && x.length) : null;
-const arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
+let arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
+// KTC sometimes moves the player list: find the array that holds the first player object, wherever it is
+if (!arr.length) {
+  const first = html.search(/\{"playerName"/);
+  const start = first >= 0 ? html.lastIndexOf('[', first) : -1;
+  if (start >= 0) {
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let i = start; i < html.length; i++) {
+      const c = html[i];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true; else if (c === '[' || c === '{') depth++; else if (c === ']' || c === '}') { depth--; if (depth === 0) { end = i; break; } }
+    }
+    if (end > start) { try { arr = JSON.parse(html.slice(start, end + 1)); } catch (e) { console.log('fallback parse failed:', e.message); } }
+  }
+}
 console.log('players found:', arr.length, arr[0] ? 'keys: ' + Object.keys(arr[0]).join(',') : '');
 if (!arr.length) { const i = html.indexOf('superflexValues'); console.log('superflexValues at', i, JSON.stringify(html.slice(Math.max(0, i - 400), i + 200))); throw new Error('no players in KTC data'); }
 const sv0 = arr[0].superflexValues || {};
