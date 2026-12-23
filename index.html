@@ -742,7 +742,7 @@ const ENGINE = (() => {
     const tradeLog = buildTendencies(input.tradeHistory, teams, { fcById, sleeperPlayers, pickValue, history: input.history, picksMap: picks });
     TREND_LABEL = input.trendLabel || 'in 30 days';
     return { trendLabel: input.trendLabel || null, league, slots, season, teams, teamById, players, picks, me, haveStats, haveTrending: trendMap.size > 0, histSpan: hist?.span || 0, tradeLog,
-      fcById, sleeperPlayers, trendMap, statMap, maxTrend, rostered: new Set(teams.flatMap(t => t.playerIds)), proj, fit, featMode, fairFit, extra: input.extra || null };
+      fcById, sleeperPlayers, trendMap, statMap, maxTrend, rostered: new Set(teams.flatMap(t => t.playerIds)), proj, fit, featMode, fairFit, extra: input.extra || null, expertMap };
   }
 
   const STRAT_W = { winnow: { now: 1.0, fut: 0.25 }, middle: { now: 0.6, fut: 0.6 }, rebuild: { now: 0.12, fut: 1.0 } };
@@ -1293,6 +1293,12 @@ const ENGINE = (() => {
         if (healthyAhead.length < starters && ahead.length >= healthyAhead.length + 1 && idx < starters + 2) {
           const hurt = ahead.filter(x => !healthyAhead.includes(x)).map(x => `${nameOf(x.p)} (${x.p.injury_status || 'IR'})`);
           opp = 1; oppNote = `next man up: ${hurt.join(', ')} ${hurt.length > 1 ? 'are' : 'is'} out ahead of him on ${p.team}`;
+        } else if (!oppNote && idx === starters + 1 && p.position !== 'WR') {
+          // Third in line: a little upside, more if the starter is old or banged up
+          const st = grp[0]?.p, sAge = st?.age ?? 0, shaky = /QUESTIONABLE|DOUBTFUL/i.test(st?.injury_status || '');
+          const old = (p.position === 'RB' && sAge >= 28) || (p.position === 'QB' && sAge >= 35) || (p.position === 'TE' && sAge >= 31);
+          opp = 0.15 + (old ? 0.1 : 0) + (shaky ? 0.1 : 0);
+          oppNote = `${p.team}'s ${p.position}${idx + 1}${st ? ` behind ${nameOf(st)}${old ? ` (${Math.floor(sAge)})` : ''}` : ''}`;
         } else if (!oppNote && idx === starters) {
           // Next in line behind the starter(s): more upside if the man ahead is older or banged up
           const ahead = grp[idx - 1]?.p, aAge = ahead?.age ?? 0, shaky = /QUESTIONABLE|DOUBTFUL/i.test(ahead?.injury_status || '');
@@ -1301,7 +1307,21 @@ const ENGINE = (() => {
           oppNote = `${p.team}'s ${p.position}${idx + 1}, one injury from a starting role${ahead ? ` behind ${nameOf(ahead)}${old ? ` (${Math.floor(aAge)})` : ''}${shaky ? `, who is ${ahead.injury_status.toLowerCase()}` : ''}` : ''}`;
         }
       }
-      const buzz = adds ? Math.log1p(adds) / Math.log1p(model.maxTrend || 1) : 0;
+      // Owning the backfield: you already hold someone ahead of him on the same NFL team (or the starter)
+      if (idx > 0 && !selfOut) {
+        const mineAhead = grp.slice(0, idx).filter(x => me.playerIds.includes(x.id));
+        if (mineAhead.length) {
+          opp = Math.min(1, opp + 0.35);
+          const st = grp[0]?.p, own = mineAhead.map(x => `${nameOf(x.p)} (${p.position}${grp.indexOf(x) + 1})`).join(' and ');
+          oppNote = (oppNote ? oppNote + '. ' : '') + (mineAhead.some(x => grp.indexOf(x) === 0)
+            ? `You own the starter, ${own}: he'd be your handcuff`
+            : `You already own ${own}: adding him gives you the whole backup backfield behind ${st ? nameOf(st) + (st.age ? ` (${Math.floor(st.age)})` : '') : 'the starter'}`);
+        }
+      }
+      // Buzz: Sleeper adds, or positive mentions in recent expert articles
+      const ex = model.expertMap?.get(id);
+      const exBuzz = ex && ex.up > ex.down ? clamp(ex.score / 4) : 0;
+      const buzz = Math.max(adds ? Math.log1p(adds) / Math.log1p(model.maxTrend || 1) : 0, exBuzz);
       const youth = age == null ? 0 : age <= 23 ? 1 : age <= 25 ? 0.6 : age <= 27 ? 0.2 : 0;
       const prod = ppg == null ? 0 : clamp(ppg / 14);
       const vScore = clamp(value / 2500);
@@ -1320,6 +1340,7 @@ const ENGINE = (() => {
       else if (us && us.rs >= 0.5) notes.push(`playing ${Math.round(us.rs * 100)}% of snaps lately`);
       if (oppNote) notes.push(oppNote);
       if (adds >= 500) notes.push(`${fmt(adds)} adds on Sleeper in the last 72h`);
+      if (exBuzz > 0) notes.push(`tipped in ${ex.sources.length} expert source${ex.sources.length === 1 ? '' : 's'} lately`);
       if (ppg != null && ppg >= 6) notes.push(`${ppg.toFixed(1)} pts per game`);
       if (age != null) notes.push(`age ${Math.floor(age)}${yoe === 0 ? ', rookie' : ''}`);
       if (value) notes.push(`value ${fmt(value)}`);

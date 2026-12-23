@@ -18,3 +18,5 @@ console.log('James draft', JSON.stringify(extra?.draft?.[jid]), 'usage', JSON.st
 const all = E.freeAgents(m, { marks: {} }, { all: true });
 const list = all.list; const i = list.findIndex(f => f.id === jid);
 console.log('rank among shown FAs:', i >= 0 ? i + 1 : 'not in top 25');
+if (i >= 0) console.log('JAMES:', list[i].score.toFixed(2), list[i].notes.join(' · '));
+list.slice(0, 10).forEach((f, k) => console.log(`  ${k + 1}. ${f.name} (${f.pos} ${f.team}) ${f.score.toFixed(2)}`));
