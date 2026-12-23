@@ -1,116 +1,69 @@
-// Reads KeepTradeCut's public dynasty rankings once a day and saves values keyed by Sleeper ID,
-// so the site can use KTC values (browsers can't read KTC directly). Unofficial: if KTC changes its
-// page, this step fails quietly and the site keeps using FantasyCalc.
+// Reads KeepTradeCut's dynasty values once a day and saves them keyed by Sleeper ID, plus KTC's own value
+// history (so 30-day trends and dip lengths are real). Unofficial: KTC's site loads its data from a
+// "player pool" and a "histories" feed; if either changes, this step fails and the previous values are kept.
 import { readFile, writeFile } from 'node:fs/promises';
 
-const UA = 'Mozilla/5.0 (personal dynasty trade-finder; one request per day)';
-const res = await fetch('https://keeptradecut.com/dynasty-rankings?page=0&filters=QB|WR|RB|TE|RDP&format=2', { headers: { 'User-Agent': UA, 'Accept': 'text/html' } });
-const html = await res.text();
-const m = html.match(/<script[^>]*id=["']ktc-players["'][^>]*>([\s\S]*?)<\/script>/) || html.match(/(?:var|let|const)\s+playersArray\s*=\s*(\[[\s\S]*?\]);\s*\n/) || [null, '[]'];
-if (!m) {
-  console.log('status', res.status, 'length', html.length);
-  console.log('title', (html.match(/<title>([^<]*)/) || [])[1]);
-  for (const key of ['playersArray', 'superflexValues', 'oneQBValues', 'cf-chl', 'challenge', '__NEXT_DATA__']) {
-    const i = html.indexOf(key); console.log(key, i, i >= 0 ? JSON.stringify(html.slice(Math.max(0, i - 80), i + 160)) : '');
-  }
-  throw new Error('KTC playersArray not found (page format changed?)');
-}
-let parsed = JSON.parse(m[1]);
-console.log('ktc-players type:', Array.isArray(parsed) ? 'array ' + parsed.length : typeof parsed, Array.isArray(parsed) ? JSON.stringify(parsed[0] || null).slice(0, 600) : JSON.stringify(Object.keys(parsed || {})).slice(0, 300));
-// Accept the list directly, or the first array found inside an object
-const findArr = o => Array.isArray(o) ? o : o && typeof o === 'object' ? Object.values(o).map(findArr).find(x => x && x.length) : null;
-let arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
-// KTC sometimes moves the player list: parse every array of player objects on the page and keep the largest
-const arrayAt = (start, text = html) => {
-  let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
-    if (c === '"') inStr = true; else if (c === '[' || c === '{') depth++;
-    else if (c === ']' || c === '}') { depth--; if (depth === 0) { try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; } } }
-  }
-  return null;
-};
-if (arr.length < 100) {
-  const re = /\[\s*\{"playerName"/g; let mm, bestArr = arr;
-  while ((mm = re.exec(html))) { const a2 = arrayAt(mm.index); if (a2 && a2.length > bestArr.length) bestArr = a2; }
-  arr = bestArr;
-}
-// The full list now loads from a separate data script on KTC's site
-if (arr.length < 200) {
-  const dc = (html.match(/<script[^>]+src=["']([^"']*dataCache[^"']*)["']/) || [])[1];
-  if (dc) {
-    const js = await (await fetch(new URL(dc, 'https://keeptradecut.com').href, { headers: { 'User-Agent': UA } })).text();
-    console.log('dataCache.js length', js.length);
-    const re2 = /\[\s*\{"playerName"/g; let m2;
-    while ((m2 = re2.exec(js))) { const a3 = arrayAt(m2.index, js); if (a3 && a3.length > arr.length) arr = a3; }
-    if (arr.length < 200) console.log('dataCache sample:', JSON.stringify(js.slice(0, 400)));
-  }
-}
-console.log('player lists on page:', (html.match(/\[\s*\{"playerName"/g) || []).length);
-if (arr.length < 200) {
-  // Diagnostics: where might the full rankings come from now?
-  const urls = [...new Set([...html.matchAll(/["'`](\/[^"'`\s]*(?:api|ranking|players|values)[^"'`\s]*)["'`]/gi)].map(x => x[1]))].slice(0, 40);
-  console.log('candidate data URLs:', urls.join(' | '));
-  const srcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/g)].map(x => x[1]).filter(x => !/google|gtag|ads|cloudflare/i.test(x));
-  console.log('scripts:', srcs.join(' | '));
-  for (const src of srcs.filter(x => /site|rank|app|main/i.test(x)).slice(0, 3)) {
-    try {
-      const js = await (await fetch(new URL(src, 'https://keeptradecut.com').href, { headers: { 'User-Agent': UA } })).text();
-      const hits = [...new Set([...js.matchAll(/["'`](\/[^"'`\s]{3,80})["'`]/g)].map(x => x[1]).filter(u => /api|rank|player|value|dynasty/i.test(u)))].slice(0, 40);
-      console.log('urls in', src, ':', hits.join(' | '));
-    } catch (e) { console.log('js fetch failed', src, e.message); }
-  }
-  throw new Error(`only ${arr.length} players found on the KTC page; keeping the previous saved values`);
-}
-console.log('players found:', arr.length, arr[0] ? 'keys: ' + Object.keys(arr[0]).join(',') : '');
-if (!arr.length) { const i = html.indexOf('superflexValues'); console.log('superflexValues at', i, JSON.stringify(html.slice(Math.max(0, i - 400), i + 200))); throw new Error('no players in KTC data'); }
-const sv0 = arr[0].superflexValues || {};
-console.log('history sample:', JSON.stringify(sv0.history || null).slice(0, 400), '| len', (sv0.history || []).length);
-console.log('tep sample:', JSON.stringify(sv0.tep || null).slice(0, 200));
+const UA = 'Mozilla/5.0 (personal dynasty trade-finder; one read per day)';
+const BASE = 'https://keeptradecut.com';
+const page = await fetch(`${BASE}/dynasty-rankings?page=0&filters=QB|WR|RB|TE|RDP&format=2`, { headers: { 'User-Agent': UA } });
+const html = await page.text();
+const cookies = (page.headers.getSetCookie?.() || []).map(c => c.split(';')[0]).join('; ');
+const pv = (html.match(/playersVersion\s*=\s*'([^']+)'/) || [])[1];
+const hv = (html.match(/historiesVersion\s*=\s*'([^']+)'/) || [])[1];
+const H = { 'User-Agent': UA, Cookie: cookies, Referer: `${BASE}/dynasty-rankings`, Accept: 'application/json' };
+const getJ = async path => { const r = await fetch(BASE + path, { headers: H }); if (!r.ok) throw new Error(`${path.split('?')[0]} → ${r.status}`); return r.json(); };
+
+const arr = await getJ(`/dynasty-rankings/player-pool?v=${encodeURIComponent(pv || '')}&sr=2`);
+if (!Array.isArray(arr) || arr.length < 200) throw new Error(`only ${arr?.length} players in KTC's pool; keeping the previous saved values`);
+let histories = [];
+try { histories = await getJ(`/dynasty-rankings/histories?v=${encodeURIComponent(hv || '')}&sr=2`); } catch (e) { console.log('histories unavailable:', e.message); }
 
 // Name matching against Sleeper IDs (FantasyCalc gives names + Sleeper IDs; Sleeper's player list covers the rest)
-const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/\b(jr|sr|ii|iii|iv|v)\b\.?/g, '').replace(/[^a-z]/g, '');
 const fc = await (await fetch('https://api.fantasycalc.com/values/current?isDynasty=true&numQbs=2&numTeams=10&ppr=0.5')).json();
 const sleeper = await (await fetch('https://api.sleeper.app/v1/players/nfl')).json();
-const byKey = new Map();
+const byKey = new Map(), byName = new Map();
 const add = (name, pos, id) => { const k = norm(name) + '|' + pos; if (!byKey.has(k)) byKey.set(k, String(id)); };
-const byName = new Map();
 for (const r of fc) if (r.player?.sleeperId) { add(r.player.name, r.player.position, r.player.sleeperId); byName.set(norm(r.player.name), String(r.player.sleeperId)); }
 for (const [id, p] of Object.entries(sleeper)) if (p.active && ['QB', 'RB', 'WR', 'TE'].includes(p.position)) add(p.full_name || `${p.first_name} ${p.last_name}`, p.position, id);
 
-const values = {}, picks = [], unmatched = [];
+const isPick = p => p.position === 'RDP' || (/\b20\d\d\b/.test(p.playerName) && /(1st|2nd|3rd|4th|round|pick)/i.test(p.playerName));
+const pickKey = name => { const y = (name.match(/\b(20\d\d)\b/) || [])[1], r = (name.match(/(\d)(?:st|nd|rd|th)\b/i) || [])[1]; return y && r ? `pick:${y}:${r}` : null; };
+const values = {}, picks = [], unmatched = [], idOf = new Map(); // KTC playerID -> sleeper id or pick key
 for (const p of arr) {
   const sf = p.superflexValues || {}, one = p.oneQBValues || {};
   const v = sf.value ?? p.value;
-  const tep = sf.tep?.value ?? null;       // TE-premium variant, when KTC provides it
-  if (p.position === 'RDP' || /\b20\d\d\b/.test(p.playerName) && /(1st|2nd|3rd|4th|round|pick)/i.test(p.playerName)) {
-    picks.push({ name: p.playerName, value: v }); continue;
-  }
+  if (isPick(p)) { picks.push({ name: p.playerName, value: v }); const k = pickKey(p.playerName); if (k) idOf.set(p.playerID, k); continue; }
   const id = byKey.get(norm(p.playerName) + '|' + p.position) || byName.get(norm(p.playerName));
   if (!id) { unmatched.push(p.playerName); continue; }
-  values[id] = { v, tep, oneQB: one.value ?? null, name: p.playerName, dy: p.draftYear ?? null, dr: p.pickRound ?? null, dp: p.pickNum ?? null };
+  values[id] = { v, tep: sf.tep?.value ?? null, oneQB: one.value ?? null, name: p.playerName, dy: p.draftYear ?? null, dr: p.pickRound ?? null, dp: p.pickNum ?? null };
+  idOf.set(p.playerID, id);
 }
-const out = { date: new Date().toISOString().slice(0, 10), count: Object.keys(values).length, values, picks, unmatched };
-await writeFile('data/ktc.json', JSON.stringify(out));
+const today = new Date().toISOString().slice(0, 10);
+await writeFile('data/ktc.json', JSON.stringify({ date: today, count: Object.keys(values).length, values, picks, unmatched }));
 
-// Keep a KTC history too, so buy-low dips can be measured on KTC values
+// History: start from what we've saved, then fill in from KTC's own superflex value history
 let hist = { dates: [], values: {} };
 try { hist = JSON.parse(await readFile('data/history-ktc.json', 'utf8')); } catch {}
-const today = out.date;
-let idx = hist.dates.indexOf(today);
-if (idx === -1) { hist.dates.push(today); idx = hist.dates.length - 1; for (const k of Object.keys(hist.values)) hist.values[k].push(null); }
-for (const [id, x] of Object.entries(values)) { hist.values[id] ??= new Array(hist.dates.length).fill(null); hist.values[id][idx] = x.v; }
-const pickAgg = {};
-for (const pk of picks) {
-  const y = (pk.name.match(/\b(20\d\d)\b/) || [])[1];
-  const rd = (pk.name.match(/(\d)(?:st|nd|rd|th)\b/i) || [])[1];
-  if (y && rd) (pickAgg[`pick:${y}:${rd}`] ??= []).push(pk.value);
+const byDate = new Map(); // date -> Map(key -> [values]) (picks average across early/mid/late)
+const put = (d, k, v) => { if (!byDate.has(d)) byDate.set(d, new Map()); const m = byDate.get(d); if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+hist.dates.forEach((d, i) => { for (const [k, vals] of Object.entries(hist.values)) if (vals[i] != null) put(d, k, vals[i]); });
+let filled = 0;
+for (const h of Array.isArray(histories) ? histories : []) {
+  const key = idOf.get(h.playerID); if (!key) continue;
+  for (const s of h.superflex?.valueHistory || h.superflexValues?.valueHistory || []) {
+    const str = String(s); if (str.length < 7) continue;
+    const d = `20${str.slice(0, 2)}-${str.slice(2, 4)}-${str.slice(4, 6)}`, v = +str.slice(6);
+    if (!byDate.has(d) || !byDate.get(d).has(key)) { put(d, key, v); filled++; }
+  }
 }
-for (const [k, vs] of Object.entries(pickAgg)) { hist.values[k] ??= new Array(hist.dates.length).fill(null); hist.values[k][idx] = Math.round(vs.reduce((a, b) => a + b, 0) / vs.length); }
+for (const [id, x] of Object.entries(values)) put(today, id, x.v);
+for (const pk of picks) { const k = pickKey(pk.name); if (k) put(today, k, pk.value); }
 const cutoff = new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10);
-const from = hist.dates.findIndex(d => d >= cutoff);
-if (from > 0) { hist.dates = hist.dates.slice(from); for (const k of Object.keys(hist.values)) hist.values[k] = hist.values[k].slice(from); }
-await writeFile('data/history-ktc.json', JSON.stringify(hist));
-console.log(`KTC: ${arr.length} entries, ${out.count} matched, ${picks.length} picks, ${unmatched.length} unmatched: ${unmatched.slice(0, 15).join(', ')}`);
+const dates = [...byDate.keys()].filter(d => d >= cutoff).sort();
+const keys = new Set(); for (const d of dates) for (const k of byDate.get(d).keys()) keys.add(k);
+const out = { dates, values: {} };
+for (const k of keys) out.values[k] = dates.map(d => { const a = byDate.get(d).get(k); return a ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null; });
+await writeFile('data/history-ktc.json', JSON.stringify(out));
+console.log(`KTC: ${arr.length} entries, ${Object.keys(values).length} matched, ${picks.length} picks, ${unmatched.length} unmatched (${unmatched.slice(0, 8).join(', ')}); history ${dates.length} days (${dates[0]}–${dates[dates.length - 1]}), ${filled} points filled from KTC`);
