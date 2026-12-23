@@ -15,7 +15,13 @@ if (!m) {
   }
   throw new Error('KTC playersArray not found (page format changed?)');
 }
-const arr = JSON.parse(m[1]);
+let parsed = JSON.parse(m[1]);
+console.log('ktc-players type:', Array.isArray(parsed) ? 'array ' + parsed.length : typeof parsed, Array.isArray(parsed) ? JSON.stringify(parsed[0] || null).slice(0, 600) : JSON.stringify(Object.keys(parsed || {})).slice(0, 300));
+// Accept the list directly, or the first array found inside an object
+const findArr = o => Array.isArray(o) ? o : o && typeof o === 'object' ? Object.values(o).map(findArr).find(x => x && x.length) : null;
+const arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
+console.log('players found:', arr.length, arr[0] ? 'keys: ' + Object.keys(arr[0]).join(',') : '');
+if (!arr.length) { const i = html.indexOf('superflexValues'); console.log('superflexValues at', i, JSON.stringify(html.slice(Math.max(0, i - 400), i + 200))); throw new Error('no players in KTC data'); }
 const sv0 = arr[0].superflexValues || {};
 console.log('history sample:', JSON.stringify(sv0.history || null).slice(0, 400), '| len', (sv0.history || []).length);
 console.log('tep sample:', JSON.stringify(sv0.tep || null).slice(0, 200));
