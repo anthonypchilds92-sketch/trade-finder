@@ -37,6 +37,21 @@ if (arr.length < 100) {
   arr = bestArr;
 }
 console.log('player lists on page:', (html.match(/\[\s*\{"playerName"/g) || []).length);
+if (arr.length < 200) {
+  // Diagnostics: where might the full rankings come from now?
+  const urls = [...new Set([...html.matchAll(/["'`](\/[^"'`\s]*(?:api|ranking|players|values)[^"'`\s]*)["'`]/gi)].map(x => x[1]))].slice(0, 40);
+  console.log('candidate data URLs:', urls.join(' | '));
+  const srcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/g)].map(x => x[1]).filter(x => !/google|gtag|ads|cloudflare/i.test(x));
+  console.log('scripts:', srcs.join(' | '));
+  for (const src of srcs.filter(x => /site|rank|app|main/i.test(x)).slice(0, 3)) {
+    try {
+      const js = await (await fetch(new URL(src, 'https://keeptradecut.com').href, { headers: { 'User-Agent': UA } })).text();
+      const hits = [...new Set([...js.matchAll(/["'`](\/[^"'`\s]{3,80})["'`]/g)].map(x => x[1]).filter(u => /api|rank|player|value|dynasty/i.test(u)))].slice(0, 40);
+      console.log('urls in', src, ':', hits.join(' | '));
+    } catch (e) { console.log('js fetch failed', src, e.message); }
+  }
+  throw new Error(`only ${arr.length} players found on the KTC page; keeping the previous saved values`);
+}
 console.log('players found:', arr.length, arr[0] ? 'keys: ' + Object.keys(arr[0]).join(',') : '');
 if (!arr.length) { const i = html.indexOf('superflexValues'); console.log('superflexValues at', i, JSON.stringify(html.slice(Math.max(0, i - 400), i + 200))); throw new Error('no players in KTC data'); }
 const sv0 = arr[0].superflexValues || {};
