@@ -1308,12 +1308,14 @@ const ENGINE = (() => {
       const ds = draftScore(id), us = usageOf(id);
       const parts = { draft: ds ? ds.s : null, usage: us ? us.s : null, opp, buzz, value: vScore, prod };
       let tot = 0, wsum = 0; for (const [k, w] of Object.entries(W)) if (parts[k] != null && w) { tot += w * parts[k]; wsum += w; }
-      const score = wsum ? tot / wsum : 0;
+      // For a rebuild, age gates everything: a 31-year-old's role this month won't matter in two years
+      const ageGate = !rebuild || age == null ? 1 : age <= 25 ? 1 : age <= 27 ? 0.8 : age <= 29 ? 0.55 : 0.3;
+      const score = (wsum ? tot / wsum : 0) * ageGate;
       if (!opts.byPpg && score < 0.15 && value < 400) continue;
       if (opts.byPpg && (ppg == null || ppg < 5 || OUTR.test(p.injury_status || ''))) continue;
       const est = value + 900 * opp + 500 * buzz + (rebuild ? 1200 * (ds?.s || 0) + 600 * (us?.s || 0) : 300 * prod);
       const notes = [];
-      if (ds) notes.push(ds.r ? `${ds.y} ${ORD(ds.r)}-round pick${ds.pk ? ` (#${ds.pk} overall)` : ''}` : `undrafted (${ds.y})`);
+      if (ds) notes.push(ds.r ? `${ds.y} ${ORD(ds.r)}-round pick${ds.pk ? ` (${ds.r}.${String(ds.pk).padStart(2, '0')})` : ''}` : `undrafted (${ds.y})`);
       if (us && us.es != null && us.rise >= 0.1) notes.push(`snaps up from ${Math.round(us.es * 100)}% to ${Math.round(us.rs * 100)}% over the last 3 games`);
       else if (us && us.rs >= 0.5) notes.push(`playing ${Math.round(us.rs * 100)}% of snaps lately`);
       if (oppNote) notes.push(oppNote);
@@ -1329,7 +1331,8 @@ const ENGINE = (() => {
     // Drop candidates: your least valuable players (not protected, not injury stashes / buy-low holds)
     const mark = prefs.marks || {};
     const upside = p => Math.max(draftScore(p.id)?.s || 0, usageOf(p.id)?.s || 0);
-    const drops = me.players.filter(p => mark[p.id] !== 'protect' && !p.injStash && !p.dip && (p.breakout ?? 0) < 0.55 && !p.taxiNext && upside(p) < 0.35)
+    // Only suggest cutting players with little trade value; anyone worth something should be traded, not dropped
+    const drops = me.players.filter(p => mark[p.id] !== 'protect' && !p.injStash && !p.dip && (p.breakout ?? 0) < 0.55 && !p.taxiNext && upside(p) < 0.35 && p.value < 800)
       .sort((a, b) => (a.value + 0.5 * a.future) - (b.value + 0.5 * b.future));
     let di = 0;
     for (const fa of list) {
