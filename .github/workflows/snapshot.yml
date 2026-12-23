@@ -8,6 +8,7 @@ on:
     paths:
       - scripts/snapshot.mjs
       - scripts/ktc.mjs
+      - scripts/extra.mjs
       - scripts/experts.mjs
       - .github/workflows/snapshot.yml
 
@@ -26,6 +27,9 @@ jobs:
       - name: Expert tips from fantasy articles (allowed to fail)
         run: node scripts/experts.mjs
         continue-on-error: true
+      - name: Draft capital and usage trends (allowed to fail)
+        run: node scripts/extra.mjs
+        continue-on-error: true
       - name: KTC values (unofficial, allowed to fail)
         run: node scripts/ktc.mjs
         continue-on-error: true
@@ -33,7 +37,7 @@ jobs:
         run: |
           git config user.name "value-snapshot-bot"
           git config user.email "actions@users.noreply.github.com"
-          for f in data/history.json data/ktc.json data/history-ktc.json data/experts.json; do [ -f "$f" ] && git add "$f"; done
+          for f in data/history.json data/ktc.json data/history-ktc.json data/experts.json data/extra.json; do [ -f "$f" ] && git add "$f"; done
           git diff --cached --quiet || git commit -m "Value snapshot $(date -u +%F)"
           git pull --rebase
           git push

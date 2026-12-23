@@ -742,7 +742,7 @@ const ENGINE = (() => {
     const tradeLog = buildTendencies(input.tradeHistory, teams, { fcById, sleeperPlayers, pickValue, history: input.history, picksMap: picks });
     TREND_LABEL = input.trendLabel || 'in 30 days';
     return { trendLabel: input.trendLabel || null, league, slots, season, teams, teamById, players, picks, me, haveStats, haveTrending: trendMap.size > 0, histSpan: hist?.span || 0, tradeLog,
-      fcById, sleeperPlayers, trendMap, statMap, maxTrend, rostered: new Set(teams.flatMap(t => t.playerIds)), proj, fit, featMode, fairFit };
+      fcById, sleeperPlayers, trendMap, statMap, maxTrend, rostered: new Set(teams.flatMap(t => t.playerIds)), proj, fit, featMode, fairFit, extra: input.extra || null };
   }
 
   const STRAT_W = { winnow: { now: 1.0, fut: 0.25 }, middle: { now: 0.6, fut: 0.6 }, rebuild: { now: 0.12, fut: 1.0 } };
@@ -1129,20 +1129,29 @@ const ENGINE = (() => {
     const futPct = (kf.b - kf.a) / Math.max(kf.a, kf.b, 1);
     // --- Situation ---
     const p = odds ? odds.pct.get(team.rosterId) ?? 0 : null, pc = p != null ? Math.round(p * 100) : null;
-    const mode = p != null ? (p >= 0.6 ? 'contend' : p < 0.25 ? 'rebuild' : 'bubble') : (team.strategy === 'winnow' ? 'contend' : team.strategy === 'rebuild' ? 'rebuild' : 'bubble');
+    const po = ctx.playoff;
+    const mode = po ? (po.alive.has(team.rosterId) ? 'playoff' : 'rebuild')
+      : p != null ? (p >= 0.6 ? 'contend' : p < 0.25 ? 'rebuild' : 'bubble') : (team.strategy === 'winnow' ? 'contend' : team.strategy === 'rebuild' ? 'rebuild' : 'bubble');
     const situ = odds ? ` (${odds.wins.get(team.rosterId)}–${odds.losses.get(team.rosterId)}, ${pc}% playoff chance at the time)` : '';
     // --- Fit: did the move suit their situation? (+1 good, 0 neutral, −1 wrong direction) ---
     let fit = 0, fitTxt = '';
     const ptsTxt = v => `${v >= 0 ? '+' : ''}${v.toFixed(1)} points a week`;
-    if (mode === 'contend') {
+    if (mode === 'playoff') {
+      // Only this week's healthy lineup matters now: injured/IR players count as zero
+      const g = po.gamesLeft, games = g === 1 ? 'the Super Bowl' : `the ${g} biggest games of the season`;
+      if (nowGain >= 1.5) { fit = nowGain >= 4 ? 2 : 1; fitTxt = `Still alive in ${po.name}: ${ptsTxt(nowGain)} straight into their lineup for ${games}. That's what a trade like this is for.`; }
+      else if (nowGain <= -1.5) { fit = -1; fitTxt = `Still alive in ${po.name}, yet it weakens their lineup (${ptsTxt(nowGain).replace('+', '')}) for ${games}.`; }
+      else fitTxt = `Still alive in ${po.name}, but it barely changes their lineup for ${games}.`;
+    } else if (mode === 'contend') {
       if (seasonPts >= 15 || healthy >= 1.5) { fit = 1; fitTxt = `As a contender${situ}, the ${ptsTxt(healthy)} to their best lineup is what they need.`; }
       else if (healthy <= -1.5) { fit = -1; fitTxt = `It costs a contender${situ} ${ptsTxt(healthy).replace('+', '')} from their best lineup.`; }
       else if (futPct >= 0.1) { fit = 1; fitTxt = `Their lineup${situ} is unaffected, and they come out younger or with better picks.`; }
       else fitTxt = `Their lineup${situ} barely changes.`;
     } else if (mode === 'rebuild') {
-      if (futPct >= 0.05) { fit = 1; fitTxt = `For a team out of the race${situ}, getting younger or adding picks is the right direction.`; }
-      else if (futPct <= -0.05) { fit = -1; fitTxt = `For a team out of the race${situ}, they gave up more long-term value than they got back once age is factored in${healthy >= 1.5 ? `, to add ${ptsTxt(healthy)} they're unlikely to need` : ''}. The wrong direction for a rebuild.`; }
-      else fitTxt = `It doesn't change their rebuild much${situ}.`;
+      const outTxt = po ? ' (their season is over)' : situ;
+      if (futPct >= 0.05) { fit = 1; fitTxt = `For a team out of the race${outTxt}, getting younger or adding picks is the right direction.`; }
+      else if (futPct <= -0.05) { fit = -1; fitTxt = `For a team out of the race${outTxt}, they gave up more long-term value than they got back once age is factored in${healthy >= 1.5 ? `, to add ${ptsTxt(healthy)} they're unlikely to need` : ''}. The wrong direction for a rebuild.`; }
+      else fitTxt = `It doesn't change their rebuild much${outTxt}.`;
     } else {
       if (healthy >= 1.5 && futPct >= -0.1) { fit = 1; fitTxt = `On the bubble${situ}, they added ${ptsTxt(healthy)} without hurting their future.`; }
       else if (healthy <= -1.5 && futPct < 0.05) { fit = -1; fitTxt = `On the bubble${situ}, they lost ${ptsTxt(healthy).replace('+', '')} and gained little long-term.`; }
@@ -1172,6 +1181,9 @@ const ENGINE = (() => {
     const seed = name + gotTxt;
     const out = (label, tone, lines) => ({ label, tone, text: `${pickOne(lines, seed)} ${fitTxt} ${valTxt}`.replace(/\s+/g, ' ').trim() });
     // --- Verdict: value first, fit second (an A can never be a fumble; a pick six needs bad value AND bad fit) ---
+    if (mode === 'playoff' && fit >= 2 && v > -0.15) return out(v >= 0 ? 'Touchdown' : 'Field goal', 'good', [
+      `${name} loaded up for the title run: ${gotTxt} in, ${gaveTxt} out.`,
+      `All in from ${name}: ${gotTxt} arrives for the playoff push, and ${gaveTxt} heads to ${from}.`]);
     if (v >= 0.15 && fit >= 0) return out('Touchdown', 'good', [
       `Christmas has come early for ${name}: ${gotTxt} from ${from}, for ${gaveTxt}.`,
       `Daylight robbery by ${name}: ${gotTxt}, and all it cost was ${gaveTxt}.`,
@@ -1238,7 +1250,24 @@ const ENGINE = (() => {
     const nameOf = p => p.full_name || `${p.first_name || ''} ${p.last_name || ''}`.trim();
     const me = model.me;
     const rebuild = me.strategy === 'rebuild';
-    const W = rebuild ? { opp: 0.25, buzz: 0.15, value: 0.25, youth: 0.25, prod: 0.1 } : { opp: 0.35, buzz: 0.2, value: 0.15, youth: 0.05, prod: 0.25 };
+    // Stash model: for a rebuild, upside matters most (draft capital while young, rising usage, being one
+    // injury from a role); for a contender, current role and production matter more.
+    const W = rebuild ? { draft: 0.3, usage: 0.25, opp: 0.25, buzz: 0.1, value: 0.1, prod: 0 } : { draft: 0.05, usage: 0.3, opp: 0.3, buzz: 0.1, value: 0.05, prod: 0.2 };
+    const X = model.extra || {};
+    const season = +model.season;
+    const draftScore = id => {
+      const d = X.draft?.[id]; if (!d) return null;
+      const [y, r, pk] = d, yrs = season - y;
+      const cap = r === 1 ? (pk && pk <= 16 ? 1 : 0.9) : r === 2 ? 0.7 : r === 3 ? 0.5 : r === 4 ? 0.3 : r === 5 ? 0.2 : r >= 6 ? 0.1 : 0.05;
+      return { s: cap * ([1, 0.9, 0.7, 0.4][yrs] ?? 0.15), y, r, pk, yrs };
+    };
+    const usageOf = id => {
+      const u = X.usage?.[id]; if (!u) return null;
+      const [rs, es, ro, eo] = u;
+      const rise = es != null ? rs - es : 0;
+      return { s: clamp(rise / 0.3) * 0.6 + clamp(rs / 0.7) * 0.4, rs, es, ro, eo, rise };
+    };
+    const ORD = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 >= 11 && n % 100 <= 13) ? 0 : n % 10] || 'th');
     const out = [];
     for (const [id0, p] of Object.entries(sp)) {
       const id = String(id0);
@@ -1264,30 +1293,43 @@ const ENGINE = (() => {
         if (healthyAhead.length < starters && ahead.length >= healthyAhead.length + 1 && idx < starters + 2) {
           const hurt = ahead.filter(x => !healthyAhead.includes(x)).map(x => `${nameOf(x.p)} (${x.p.injury_status || 'IR'})`);
           opp = 1; oppNote = `next man up: ${hurt.join(', ')} ${hurt.length > 1 ? 'are' : 'is'} out ahead of him on ${p.team}`;
-        } else if (!oppNote && p.position === 'RB' && idx === 1) { opp = 0.4; oppNote = `${p.team}'s RB2, one injury from a starting role`; }
+        } else if (!oppNote && idx === starters) {
+          // Next in line behind the starter(s): more upside if the man ahead is older or banged up
+          const ahead = grp[idx - 1]?.p, aAge = ahead?.age ?? 0, shaky = /QUESTIONABLE|DOUBTFUL/i.test(ahead?.injury_status || '');
+          const old = (p.position === 'RB' && aAge >= 28) || (p.position === 'QB' && aAge >= 35) || (p.position !== 'RB' && p.position !== 'QB' && aAge >= 31);
+          opp = (p.position === 'WR' ? 0.25 : 0.4) + (old ? 0.2 : 0) + (shaky ? 0.15 : 0);
+          oppNote = `${p.team}'s ${p.position}${idx + 1}, one injury from a starting role${ahead ? ` behind ${nameOf(ahead)}${old ? ` (${Math.floor(aAge)})` : ''}${shaky ? `, who is ${ahead.injury_status.toLowerCase()}` : ''}` : ''}`;
+        }
       }
       const buzz = adds ? Math.log1p(adds) / Math.log1p(model.maxTrend || 1) : 0;
       const youth = age == null ? 0 : age <= 23 ? 1 : age <= 25 ? 0.6 : age <= 27 ? 0.2 : 0;
       const prod = ppg == null ? 0 : clamp(ppg / 14);
       const vScore = clamp(value / 2500);
-      const score = W.opp * opp + W.buzz * buzz + W.value * vScore + W.youth * youth + W.prod * prod;
-      if (!opts.byPpg && score < 0.18 && value < 400) continue;
+      const ds = draftScore(id), us = usageOf(id);
+      const parts = { draft: ds ? ds.s : null, usage: us ? us.s : null, opp, buzz, value: vScore, prod };
+      let tot = 0, wsum = 0; for (const [k, w] of Object.entries(W)) if (parts[k] != null && w) { tot += w * parts[k]; wsum += w; }
+      const score = wsum ? tot / wsum : 0;
+      if (!opts.byPpg && score < 0.15 && value < 400) continue;
       if (opts.byPpg && (ppg == null || ppg < 5 || OUTR.test(p.injury_status || ''))) continue;
-      const est = value + 900 * opp + 500 * buzz + (rebuild ? 400 * youth : 300 * prod);
+      const est = value + 900 * opp + 500 * buzz + (rebuild ? 1200 * (ds?.s || 0) + 600 * (us?.s || 0) : 300 * prod);
       const notes = [];
+      if (ds) notes.push(ds.r ? `${ds.y} ${ORD(ds.r)}-round pick${ds.pk ? ` (#${ds.pk} overall)` : ''}` : `undrafted (${ds.y})`);
+      if (us && us.es != null && us.rise >= 0.1) notes.push(`snaps up from ${Math.round(us.es * 100)}% to ${Math.round(us.rs * 100)}% over the last 3 games`);
+      else if (us && us.rs >= 0.5) notes.push(`playing ${Math.round(us.rs * 100)}% of snaps lately`);
       if (oppNote) notes.push(oppNote);
       if (adds >= 500) notes.push(`${fmt(adds)} adds on Sleeper in the last 72h`);
       if (ppg != null && ppg >= 6) notes.push(`${ppg.toFixed(1)} pts per game`);
       if (age != null) notes.push(`age ${Math.floor(age)}${yoe === 0 ? ', rookie' : ''}`);
       if (value) notes.push(`value ${fmt(value)}`);
-      out.push({ id, name: nameOf(p), pos: p.position, team: p.team, age, value, adds, ppg, opp, score, est, notes, injury: p.injury_status || null });
+      out.push({ id, name: nameOf(p), pos: p.position, team: p.team, age, value, adds, ppg, opp, score, est, notes, injury: p.injury_status || null, draft: ds, usage: us });
     }
     if (opts.byPpg) return { list: out.sort((a, b) => b.ppg - a.ppg).slice(0, 15) };
     out.sort((a, b) => b.score - a.score);
     const list = out.slice(0, 25);
     // Drop candidates: your least valuable players (not protected, not injury stashes / buy-low holds)
     const mark = prefs.marks || {};
-    const drops = me.players.filter(p => mark[p.id] !== 'protect' && !p.injStash && !p.dip && (p.breakout ?? 0) < 0.55)
+    const upside = p => Math.max(draftScore(p.id)?.s || 0, usageOf(p.id)?.s || 0);
+    const drops = me.players.filter(p => mark[p.id] !== 'protect' && !p.injStash && !p.dip && (p.breakout ?? 0) < 0.55 && !p.taxiNext && upside(p) < 0.35)
       .sort((a, b) => (a.value + 0.5 * a.future) - (b.value + 0.5 * b.future));
     let di = 0;
     for (const fa of list) {
@@ -1643,7 +1685,7 @@ if (typeof module !== 'undefined') module.exports = ENGINE;
 
 <script>
 // ---------- App (data loading + UI) ----------
-const SITE_VERSION = '8 Dec 2026 (verdicts match grades)';
+const SITE_VERSION = '23 Dec 2026 (KTC fix, playoffs, FA stashes)';
 const LEAGUE_ID = '1312072052827521024';
 const MY_USERNAME = 'childsy14';
 const SLEEPER = 'https://api.sleeper.app/v1';
@@ -1764,21 +1806,23 @@ async function load(force) {
     status('Loading player details, season stats and trade history…');
     RAW_ROSTERS = rosters.map(r => ({ roster_id: r.roster_id, owner_id: r.owner_id }));
     const season = nfl?.season || league.season;
-    const [sleeperPlayers, stats, history, weekInfo, ktc, experts, historyKtc, tradeHistory, matchups, schedule, statsPrev, statsPrev2] = await Promise.all([
+    const [sleeperPlayers, stats, history, weekInfo, ktc, experts, extra, historyKtc, tradeHistory, matchups, schedule, bracket, statsPrev, statsPrev2] = await Promise.all([
       soft(force ? getJSON(`${SLEEPER}/players/nfl`) : cached('players', 86400000, () => getJSON(`${SLEEPER}/players/nfl`))),
       soft(getJSON(`${SLEEPER}/stats/nfl/regular/${season}`).catch(() => getJSON(`https://api.sleeper.com/stats/nfl/${season}?season_type=regular`))),
       soft(fetch('data/history.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
       soft(fetch('data/week.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
       soft(fetch('data/ktc.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
       soft(fetch('data/experts.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
+      soft(fetch('data/extra.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
       soft(fetch('data/history-ktc.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)),
       soft(loadTradeHistory(league, nfl?.week)),
       soft(loadMatchups(league)),
       soft(loadSchedule(league)),
+      soft(getJSON(`${SLEEPER}/league/${LEAGUE_ID}/winners_bracket`)),
       soft(cached(`stats:${+season - 1}`, 30 * 86400000, () => getJSON(`${SLEEPER}/stats/nfl/regular/${+season - 1}`))),
       soft(cached(`stats:${+season - 2}`, 60 * 86400000, () => getJSON(`${SLEEPER}/stats/nfl/regular/${+season - 2}`))),
     ]);
-    RAW = { league, users, rosters, tradedPicks: tradedPicks || [], fc, sleeperPlayers, stats, trending: trending || [], myUsername: MY_USERNAME, week: nfl?.week, history, tradeHistory, weekInfo, ktc, historyKtc, experts, matchups, schedule, statsPrev, statsPrev2 };
+    RAW = { league, users, rosters, tradedPicks: tradedPicks || [], fc, sleeperPlayers, stats, trending: trending || [], myUsername: MY_USERNAME, week: nfl?.week, history, tradeHistory, weekInfo, ktc, historyKtc, experts, extra, matchups, schedule, bracket, statsPrev, statsPrev2 };
     rebuild();
     const missing = [!tradeHistory && 'trade history', !stats && 'season stats', !trending && 'trending adds', !sleeperPlayers && 'player details'].filter(Boolean);
     status(`Updated ${new Date().toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` + (missing.length ? ` · couldn't load ${missing.join(', ')}, so those signals are skipped` : ''));
@@ -2150,7 +2194,7 @@ function renderFA() {
   const el = $('#tab-fa');
   const { list, reason } = ENGINE.freeAgents(MODEL, P());
   if (reason) { el.innerHTML = `<div class="card small">${esc(reason)}</div>`; return; }
-  el.innerHTML = `<p class="small">Unrostered players ranked for ${MODEL.me.strategy === 'rebuild' ? 'a rebuild (youth and long-term value count more)' : 'your team'}. Players moving up the depth chart because someone ahead of them is out are flagged as <b>next man up</b>. Where a pickup beats one of your weakest players, a drop is suggested. Check whether he's on waivers in Sleeper before you claim.</p>
+  el.innerHTML = `<p class="small">Unrostered players ranked as ${MODEL.me.strategy === 'rebuild' ? '<b>stashes for a rebuild</b>: draft capital while still young, rising snap share, being one injury from a starting role, buzz, then value' : 'pickups for your team: current role, rising usage and production'}. Players moving up the depth chart because someone ahead of them is out are flagged as <b>next man up</b>. Where a pickup beats one of your weakest players, a drop is suggested. Check whether he's on waivers in Sleeper before you claim.</p>
   ${list.length ? list.map(fa => `<div class="card"><div class="trade-top"><div><b>${esc(fa.name)}</b> <span class="small">${esc(fa.pos)} · ${esc(fa.team)}${fa.injury ? ' · ' + esc(fa.injury) : ''}</span>${fa.opp >= 1 ? '<span class="tag hot">next man up</span>' : fa.opp >= 0.8 ? '<span class="tag buy">starter</span>' : ''}${fa.adds >= 2000 ? '<span class="tag hot">trending</span>' : ''}</div><div class="bar" style="width:70px"><span style="width:${Math.round(fa.score * 100)}%"></span></div></div>
     <div class="small">${fa.notes.map(esc).join(' · ')}</div>
     ${fa.drop ? `<div style="margin-top:6px">Add him, drop <b>${esc(fa.drop.name)}</b> <span class="small">(${esc(fa.drop.pos)}, value ${fmt(fa.drop.value)})</span></div>` : ''}</div>`).join('')
@@ -2457,8 +2501,18 @@ function renderLeague() {
       if (sd.team) { const r = record.get(sd.team) || { w: 0, l: 0, d: 0, net: 0 }; Math.abs(sd.pct) < 0.05 ? r.d++ : sd.net > 0 ? r.w++ : r.l++; r.net += sd.net; record.set(sd.team, r); }
     }
     const odds = String(e.season) === String(RAW.league.season) && e.leg != null && e.leg <= reg2 ? oddsAt(e.leg) : null;
-    const weeksLeft = Math.max(1, reg2 - (RAW.league.settings?.last_scored_leg || 0)) + 3;
-    for (const sd of e.sides) sd.judge = ENGINE.judgeSide(sd, MODEL, odds, { entry: e, weeksLeft });
+    // Weeks of this season left at the time of the trade (regular season + 3 playoff weeks)
+    const weeksLeft = e.leg != null ? Math.max(1, reg2 - e.leg + 1 + 3) : 4;
+    // During the playoffs: who was still alive, and how many games did they have left?
+    let playoff = null;
+    if (String(e.season) === String(RAW.league.season) && e.leg != null && e.leg > reg2 && Array.isArray(RAW.bracket)) {
+      const round = e.leg - reg2; // 1 = wildcard, 2 = divisional, 3 = Super Bowl
+      const inBracket = new Set(RAW.bracket.flatMap(m => [m.t1, m.t2]).filter(x => typeof x === 'number'));
+      const out = new Set(RAW.bracket.filter(m => m.r < round && m.l != null && !(m.p > 1)).map(m => m.l));
+      const alive = new Set([...inBracket].filter(id => !out.has(id)));
+      playoff = { round, alive, gamesLeft: Math.max(1, 3 - round + 1), name: ['', 'the wildcard round', 'the semi-finals', 'the Super Bowl'][round] || 'the playoffs' };
+    }
+    for (const sd of e.sides) sd.judge = ENGINE.judgeSide(sd, MODEL, odds, { entry: e, weeksLeft, playoff });
     const best = e.sides.slice().sort((a, b) => b.net - a.net)[0];
     e.verdict = (e.atTime ? 'At the time: ' : '') + (Math.abs(best.pct) < 0.05 ? 'even trade' : `${best.teamName} won by ${fmt(best.net)} (${Math.round(best.pct * 100)}%)`);
     if (e.atTime) {
@@ -2473,7 +2527,7 @@ function renderLeague() {
   <p class="small"><b>Verdicts</b> combine the grade (KTC value on the day) with whether the move fitted the team's situation (contenders adding lineup points, rebuilders getting younger or adding picks): Touchdown (won on value, good fit), Field goal (won on value, or fair value and a good fit), Fair catch (fair value, no real change), Going for it on 4th / Hail Mary (overpaid, but for the right reasons), Fumble (fair value but the wrong direction, or a modest overpay), Pick six (overpaid and the wrong direction, or a big overpay).</p>
   <p class="small">Each side also gets a verdict on whether the move suited their situation at the time: their record and simulated playoff chance (your league's rules), against the projected points a week the trade added or cost them now and the long-term value it added or cost them. Trades from earlier seasons are judged on what moved only. Grades are based on values from the day of the trade, for trades since the site started saving daily values (${esc((RAW.history?.dates || [])[0] || 'today')}). Older trades are graded on today's values, with hindsight. Each grade compares what a side got against what it gave, using KTC's value adjustment so a 2-for-1 is judged the way KTC would. A+ means a clear win, B is about even, F is a fleecing. Record is wins–losses(–evens).</p>
   ${log.slice(0, 12).map(e => `<div class="card"><div class="trade-top"><span class="small">${e.when ? new Date(e.when).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : e.season}</span><span class="small" style="text-align:right"><b>${esc(e.verdict)}</b>${e.hindsight ? `<br>${esc(e.hindsight)}` : ''}</span></div>
-    <div class="sides">${e.sides.map(sd => `<div class="side"><h4 style="display:flex;justify-content:space-between"><span>${esc(sd.teamName)} got</span><span style="font-size:18px;color:${gradeCol(sd.grade)};letter-spacing:0">${sd.grade}${e.atTime && sd.gradeNow !== sd.grade ? `<span class="small" style="font-size:11px;color:var(--muted)"> now ${sd.gradeNow}</span>` : ''}</span></h4>${sd.got.length ? sd.got.map(a => `<div class="asset"><div><div class="nm">${esc(a.name)}</div><div class="meta">${a.kind === 'pick' ? 'Draft pick' : esc(a.pos) + (a.age ? ' · ' + Math.floor(a.age) + ' then' : '')}</div></div><div class="val">${e.atTime && a.then != null ? `${fmt(a.then)}<div class="small">now ${fmt(a.value)}</div>` : fmt(a.value)}</div></div>`).join('') : '<div class="small">Nothing</div>'}${sd.judge ? `<div class="small" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)"><b style="color:${{ good: 'var(--good)', bad: 'var(--bad)', warn: 'var(--warn)', accent: 'var(--accent)', muted: 'var(--muted)' }[sd.judge.tone]}">${esc(sd.judge.label)}:</b> ${esc(sd.judge.text)}</div>` : ''}</div>`).join('')}</div></div>`).join('')}` : ''}`;
+    <div class="sides">${e.sides.map(sd => `<div class="side"><h4 style="display:flex;justify-content:space-between"><span>${esc(sd.teamName)} got</span><span style="font-size:18px;color:${gradeCol(sd.grade)};letter-spacing:0">${sd.grade}${e.atTime && sd.gradeNow !== sd.grade ? `<span class="small" style="font-size:11px;color:var(--muted)"> now ${sd.gradeNow}</span>` : ''}</span></h4>${sd.got.length ? sd.got.map(a => `<div class="asset"><div><div class="nm">${esc(a.name)}</div><div class="meta">${a.kind === 'pick' ? 'Draft pick' : esc(a.pos) + (a.age ? ' · aged ' + Math.floor(a.age) + ' at the trade' : '')}</div></div><div class="val">${e.atTime && a.then != null ? `<div><span class="small">at trade</span> ${fmt(a.then)}</div><div><span class="small">now</span> ${fmt(a.value)}</div>` : `<span class="small">now</span> ${fmt(a.value)}`}</div></div>`).join('') : '<div class="small">Nothing</div>'}${sd.judge ? `<div class="small" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)"><b style="color:${{ good: 'var(--good)', bad: 'var(--bad)', warn: 'var(--warn)', accent: 'var(--accent)', muted: 'var(--muted)' }[sd.judge.tone]}">${esc(sd.judge.label)}:</b> ${esc(sd.judge.text)}</div>` : ''}</div>`).join('')}</div></div>`).join('')}` : ''}`;
   $('#tab-league').insertAdjacentHTML('beforeend', profHtml);
   $('#tab-league').querySelectorAll('select').forEach(s => s.onchange = () => { prefs.strategy[s.dataset.r] = s.value; savePrefs(); rebuild(); });
 }
