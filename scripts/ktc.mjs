@@ -21,13 +21,13 @@ console.log('ktc-players type:', Array.isArray(parsed) ? 'array ' + parsed.lengt
 const findArr = o => Array.isArray(o) ? o : o && typeof o === 'object' ? Object.values(o).map(findArr).find(x => x && x.length) : null;
 let arr = (Array.isArray(parsed) && parsed.length ? parsed : findArr(parsed)) || [];
 // KTC sometimes moves the player list: parse every array of player objects on the page and keep the largest
-const arrayAt = start => {
+const arrayAt = (start, text = html) => {
   let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < html.length; i++) {
-    const c = html[i];
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
     if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
     if (c === '"') inStr = true; else if (c === '[' || c === '{') depth++;
-    else if (c === ']' || c === '}') { depth--; if (depth === 0) { try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; } } }
+    else if (c === ']' || c === '}') { depth--; if (depth === 0) { try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; } } }
   }
   return null;
 };
@@ -35,6 +35,17 @@ if (arr.length < 100) {
   const re = /\[\s*\{"playerName"/g; let mm, bestArr = arr;
   while ((mm = re.exec(html))) { const a2 = arrayAt(mm.index); if (a2 && a2.length > bestArr.length) bestArr = a2; }
   arr = bestArr;
+}
+// The full list now loads from a separate data script on KTC's site
+if (arr.length < 200) {
+  const dc = (html.match(/<script[^>]+src=["']([^"']*dataCache[^"']*)["']/) || [])[1];
+  if (dc) {
+    const js = await (await fetch(new URL(dc, 'https://keeptradecut.com').href, { headers: { 'User-Agent': UA } })).text();
+    console.log('dataCache.js length', js.length);
+    const re2 = /\[\s*\{"playerName"/g; let m2;
+    while ((m2 = re2.exec(js))) { const a3 = arrayAt(m2.index, js); if (a3 && a3.length > arr.length) arr = a3; }
+    if (arr.length < 200) console.log('dataCache sample:', JSON.stringify(js.slice(0, 400)));
+  }
 }
 console.log('player lists on page:', (html.match(/\[\s*\{"playerName"/g) || []).length);
 if (arr.length < 200) {
