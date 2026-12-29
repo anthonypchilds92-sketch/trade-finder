@@ -50,12 +50,13 @@ for (const t of targets) for (const y of young) for (const G of combos(mine, 2))
   if (G.length > 2) continue;
   const R = [t, y];
   const k = E.ktcCompare(G, R); const diff = (k.b - k.a) / Math.max(k.a, k.b);
-  if (diff < -0.1 || diff > 0.08) continue;
+  if (diff < -0.15 || diff > 0.1) continue;
   const futGain = R.reduce((s, p) => s + p.future, 0) - G.reduce((s, p) => s + p.future, 0);
-  if (futGain <= 0) continue;
+  if (futGain <= -400) continue;
   res2.push({ G, R, diff, futGain, theyFree: R.length - G.length });
 }
-res2.sort((a, b) => (b.theyFree - a.theyFree) || (b.futGain - a.futGain));
+res2.sort((a, b) => (b.futGain - a.futGain));
+console.log('candidates', res2.length, '| my mid pool:', mine.map(p => p.name.split(' ').pop()).join(','));
 const seen = new Set();
 for (const r of res2) { const key = r.R.map(p => p.name).join(); if (seen.has(key)) continue; seen.add(key);
   console.log(`  get ${r.R.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' + ')} | give ${r.G.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' + ')} | KTC ${Math.round(r.diff * 100)}% | my 2yr value +${Math.round(r.futGain)} | their roster ${r.theyFree >= 0 ? '−' : '+'}${Math.abs(r.theyFree)}`);
