@@ -39,3 +39,24 @@ for (const t of targets) {
   for (const r of res.slice(0, 4)) console.log(`  give ${r.G.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' + ')} | raw ${Math.round(r.k.rawA)} vs ${Math.round(r.k.rawB)}, KTC adj ${Math.round(Math.max(r.k.adjA, r.k.adjB))} to ${r.k.adjA > 1 ? 'my' : 'their'} side → ${Math.round(r.diff * 100)}% | frees ${r.spots} spot(s)`);
   if (!res.length) console.log('  no fair 2- or 3-for-1 from depth pieces');
 }
+
+// Roster-relief deals: take a vet off their hands + one of their young pieces, for 1-2 of mine
+console.log('\n######## RELIEF DEALS');
+const young = brock.players.filter(p => !targets.includes(p) && p.ageMult >= 1 && p.value >= 800 && p.value <= 4500).sort((a, b) => b.value - a.value);
+console.log('BROCK YOUNG:', young.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' | '));
+const mine = me.players.filter(p => !p.taxiNext && p.value >= 500 && p.value <= 6000 && !(p.pos === 'QB' && p.ageMult >= 1)).sort((a, b) => a.future - b.future);
+const res2 = [];
+for (const t of targets) for (const y of young) for (const G of combos(mine, 2)) {
+  if (G.length > 2) continue;
+  const R = [t, y];
+  const k = E.ktcCompare(G, R); const diff = (k.b - k.a) / Math.max(k.a, k.b);
+  if (diff < -0.1 || diff > 0.08) continue;
+  const futGain = R.reduce((s, p) => s + p.future, 0) - G.reduce((s, p) => s + p.future, 0);
+  if (futGain <= 0) continue;
+  res2.push({ G, R, diff, futGain, theyFree: R.length - G.length });
+}
+res2.sort((a, b) => (b.theyFree - a.theyFree) || (b.futGain - a.futGain));
+const seen = new Set();
+for (const r of res2) { const key = r.R.map(p => p.name).join(); if (seen.has(key)) continue; seen.add(key);
+  console.log(`  get ${r.R.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' + ')} | give ${r.G.map(p => `${p.name} (${p.pos} ${Math.floor(p.age)}, ${Math.round(p.value)})`).join(' + ')} | KTC ${Math.round(r.diff * 100)}% | my 2yr value +${Math.round(r.futGain)} | their roster ${r.theyFree >= 0 ? '−' : '+'}${Math.abs(r.theyFree)}`);
+  if (seen.size >= 8) break; }
